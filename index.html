@@ -115,6 +115,7 @@
 
   <div class="alertbar">
     <button id="alertBtn">🔔 Enable Alert Sound</button>
+    <button id="retryBtn" style="font-family:var(--mono);font-size:12px;background:var(--panel2);color:var(--gold);border:1px solid var(--line);border-radius:5px;padding:8px 14px;cursor:pointer;margin-left:8px;">↻ Retry History Seed</button>
   </div>
 
   <div class="price-row">
@@ -377,41 +378,50 @@ function initChart(){
 
 async function seedHistory(){
   const statusEl=document.getElementById('statusLine');
-  let seeded=0;
+  const results = {xau:false, xag:false, btc:false};
+  const errors = [];
   try{
-    const res=await fetch(XAU_INTRADAY_URL,{cache:'no-store'});
-    if(res.ok){
-      const data=await res.json();
-      (data.points||[]).forEach(p=>{
-        const t = typeof p.t==='number' ? (p.t>2e10?p.t:p.t*1000) : Date.parse(p.t);
-        ingestSymbol('XAUUSD', p.p, t);
-      });
-      seeded++;
-    }
-  } catch(e){}
+    const res=await fetch(XAU_INTRADAY_URL+'&fresh='+Date.now(),{cache:'no-store'});
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const data=await res.json();
+    const pts = data.points||[];
+    pts.forEach(p=>{
+      const t = typeof p.t==='number' ? (p.t>2e10?p.t:p.t*1000) : Date.parse(p.t);
+      ingestSymbol('XAUUSD', p.p, t);
+    });
+    results.xau = pts.length;
+  } catch(e){ errors.push('XAU: '+e.message); }
   try{
-    const res=await fetch(XAG_INTRADAY_URL,{cache:'no-store'});
-    if(res.ok){
-      const data=await res.json();
-      (data.points||[]).forEach(p=>{
-        const t = typeof p.t==='number' ? (p.t>2e10?p.t:p.t*1000) : Date.parse(p.t);
-        ingestSymbol('XAGUSD', p.p, t);
-      });
-      seeded++;
-    }
-  } catch(e){}
+    const res=await fetch(XAG_INTRADAY_URL+'&fresh='+Date.now(),{cache:'no-store'});
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const data=await res.json();
+    const pts = data.points||[];
+    pts.forEach(p=>{
+      const t = typeof p.t==='number' ? (p.t>2e10?p.t:p.t*1000) : Date.parse(p.t);
+      ingestSymbol('XAGUSD', p.p, t);
+    });
+    results.xag = pts.length;
+  } catch(e){ errors.push('XAG: '+e.message); }
   try{
     const res=await fetch(BTC_HISTORY_URL,{cache:'no-store'});
-    if(res.ok){
-      const data=await res.json();
-      (data.prices||[]).forEach(pt=>{
-        ingestSymbol('BTCUSD', pt[1], pt[0]);
-      });
-      seeded++;
-    }
-  } catch(e){}
-  statusEl.textContent = `History seeded for ${seeded}/3 assets…`;
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const data=await res.json();
+    const pts = data.prices||[];
+    pts.forEach(pt=>{ ingestSymbol('BTCUSD', pt[1], pt[0]); });
+    results.btc = pts.length;
+  } catch(e){ errors.push('BTC: '+e.message); }
+
+  if (errors.length){
+    statusEl.className='status err';
+    statusEl.textContent = `Seed issue — ${errors.join(' · ')}. Live ticks will build data instead (slower). Tap "Retry History Seed" to try again, or check browser console (F12) for the exact CORS/network error.`;
+  } else {
+    statusEl.className='status';
+    statusEl.textContent = `Seeded: XAU ${results.xau} pts, XAG ${results.xag} pts, BTC ${results.btc} pts.`;
+  }
+  updateUI();
 }
+
+document.getElementById('retryBtn').addEventListener('click', ()=>{ seedHistory(); });
 
 function updateUI(){
   const sym = activeSymbol;
@@ -477,7 +487,7 @@ function updateUI(){
 
   const panel=document.getElementById('signalPanel'), valEl=document.getElementById('signalValue'),
         subEl=document.getElementById('signalSub'), fill=document.getElementById('confFill');
-  if (totalWeight < 3){
+  if (totalWeight < 2){
     panel.className='signal-panel neutral'; valEl.className='signal-value neutral';
     valEl.textContent='COLLECTING DATA…';
     subEl.textContent='Waiting for enough timeframes to build history…';

@@ -158,7 +158,7 @@
   <div class="status" id="statusLine">Starting…</div>
 
   <footer>
-    Data: <b>xaus.com</b> (XAU + XAG + BTC spot in one call, 5s poll; intraday history up to 48h for XAU/XAG) + <b>CoinGecko</b> (BTC 24h history seed).<br>
+    Data: <b>gold-api.com</b> (live XAU + XAG + BTC spot, free, CORS-enabled, polled every 5s) + <b>xaus.com</b>/<b>CoinGecko</b> (history seeding, best-effort).<br>
     Signal = per-timeframe (EMA9/21 + RSI14 + SMC BOS/CHoCH + Order Block/FVG confluence), weighted 15m×1, 30m×1, 1h×1.5, 4h×2.<br>
     4h needs longer app runtime to fully populate (history APIs cap at ~24-48h). Alerts fire only for the currently selected pair.<br>
     Educational tool only, <b>not financial advice</b>. Trade at your own risk with proper risk management.
@@ -166,7 +166,9 @@
 </div>
 
 <script>
-const SPOT_URL = "https://xaus.com/api/v1/spot?compact=1";
+const XAU_SPOT_URL = "https://api.gold-api.com/price/XAU";
+const XAG_SPOT_URL = "https://api.gold-api.com/price/XAG";
+const BTC_SPOT_URL = "https://api.gold-api.com/price/BTC";
 const XAU_INTRADAY_URL = "https://xaus.com/api/v1/intraday?symbol=xau&hours=48";
 const XAG_INTRADAY_URL = "https://xaus.com/api/v1/intraday?symbol=xag&hours=48";
 const BTC_HISTORY_URL = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days=1";
@@ -531,21 +533,34 @@ function updateUI(){
 
 async function poll(){
   const statusEl=document.getElementById('statusLine'), dot=document.getElementById('liveDot'), liveText=document.getElementById('liveText');
+  const now=Date.now();
+  let okCount=0, errs=[];
   try{
-    const res=await fetch(SPOT_URL+'&fresh='+Date.now(),{cache:'no-store'});
-    if(!res.ok) throw new Error('HTTP '+res.status);
-    const data=await res.json();
-    const now=Date.now();
-    if (typeof data.spot_usd_oz === 'number') ingestSymbol('XAUUSD', data.spot_usd_oz, now);
-    if (typeof data.silver_usd_oz === 'number') ingestSymbol('XAGUSD', data.silver_usd_oz, now);
-    if (typeof data.btc_usd === 'number') ingestSymbol('BTCUSD', data.btc_usd, now);
+    const r = await fetch(XAU_SPOT_URL+'?fresh='+now, {cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const d = await r.json();
+    if (typeof d.price === 'number'){ ingestSymbol('XAUUSD', d.price, now); okCount++; }
+  } catch(e){ errs.push('XAU: '+e.message); }
+  try{
+    const r = await fetch(XAG_SPOT_URL+'?fresh='+now, {cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const d = await r.json();
+    if (typeof d.price === 'number'){ ingestSymbol('XAGUSD', d.price, now); okCount++; }
+  } catch(e){ errs.push('XAG: '+e.message); }
+  try{
+    const r = await fetch(BTC_SPOT_URL+'?fresh='+now, {cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const d = await r.json();
+    if (typeof d.price === 'number'){ ingestSymbol('BTCUSD', d.price, now); okCount++; }
+  } catch(e){ errs.push('BTC: '+e.message); }
+
+  if (okCount>0){
     dot.className='dot'; liveText.textContent='live'; statusEl.className='status';
-    const asOf = data.price_as_of ? new Date(data.price_as_of).toLocaleTimeString('en-IN',{hour12:false}) : '';
-    statusEl.textContent = `Last update: ${new Date(now).toLocaleTimeString('en-IN',{hour12:false})} · price as of ${asOf}${data.stale?' (stale feed)':''} · next poll in 5s`;
+    statusEl.textContent = `Last update: ${new Date(now).toLocaleTimeString('en-IN',{hour12:false})} · ${okCount}/3 assets live (gold-api.com)${errs.length?' · issues: '+errs.join(', '):''} · next poll in 5s`;
     updateUI();
-  } catch(err){
+  } else {
     dot.className='dot off'; liveText.textContent='reconnecting…';
-    statusEl.className='status err'; statusEl.textContent='Feed error: '+err.message+' — retrying…';
+    statusEl.className='status err'; statusEl.textContent='Feed error: '+errs.join(' · ')+' — retrying…';
   }
 }
 

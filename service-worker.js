@@ -26,7 +26,7 @@ self.addEventListener('activate', (event) => {
 // Network-first for API calls (live data), cache-first for the app shell.
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
-  const isAPI = url.includes('xaus.com/api') || url.includes('coingecko.com') || url.includes('gold-api.com') || url.includes('goldprice.org');
+  const isAPI = url.includes('xaus.com/api') || url.includes('coingecko.com') || url.includes('gold-api.com') || url.includes('goldprice.org') || url.includes('goldapi.io');
   if (isAPI){
     event.respondWith(
       fetch(event.request).catch(() => caches.match(event.request))

@@ -99,7 +99,7 @@
   <header>
     <div>
       <div class="brand">Live Feed &middot; CoinGecko (PAXG/KAG/BTC)</div>
-      <h1><span id="symbolTitle">XAU</span>USD Multi-Asset Signal Terminal</h1>
+      <h1><span id="symbolTitle">XAUUSD</span> Multi-Asset Signal Terminal</h1>
     </div>
     <div class="clock">
       <div><span class="dot" id="liveDot"></span><span id="liveText">connecting…</span></div>
@@ -111,6 +111,11 @@
     <div class="symbol-tab active" data-symbol="XAUUSD">XAUUSD<span class="sub">Gold</span></div>
     <div class="symbol-tab" data-symbol="XAGUSD">XAGUSD<span class="sub">Silver</span></div>
     <div class="symbol-tab" data-symbol="BTCUSD">BTCUSD<span class="sub">Bitcoin</span></div>
+  </div>
+  <div class="symbol-tabs" style="margin-top:-4px;">
+    <div class="symbol-tab" data-symbol="EURUSD">EURUSD<span class="sub">Euro</span></div>
+    <div class="symbol-tab" data-symbol="GBPUSD">GBPUSD<span class="sub">Pound</span></div>
+    <div class="symbol-tab" data-symbol="USDJPY">USDJPY<span class="sub">Yen</span></div>
   </div>
 
   <div class="alertbar">
@@ -158,6 +163,7 @@
 
   <footer>
     Data: <b>gold-api.com</b> — real XAU/XAG/BTC spot price, free, no key, polled every 5s. History seed (fast startup) via CoinGecko token proxies (PAXG/KAG/BTC) — minor early-candle noise self-corrects as live data accumulates.<br>
+    <b>EURUSD/GBPUSD/USDJPY</b> — computed from CoinGecko's BTC cross-rates (no dedicated history endpoint, so these build live only — allow a few hours for full 21-candle EMA on higher timeframes). Forex markets pause on weekends; candles won't move then.<br>
     Signal = per-timeframe (EMA9/21 + RSI14 + SMC BOS/CHoCH + Order Block/FVG confluence), weighted 15m×1, 30m×1, 1h×1.5, 4h×2.<br>
     4h needs longer app runtime to fully populate (history APIs cap at ~24-48h). Alerts fire only for the currently selected pair.<br>
     Educational tool only, <b>not financial advice</b>. Trade at your own risk with proper risk management.
@@ -168,6 +174,7 @@
 const XAU_SPOT_URL = "https://api.gold-api.com/price/XAU";
 const XAG_SPOT_URL = "https://api.gold-api.com/price/XAG";
 const BTC_SPOT_URL = "https://api.gold-api.com/price/BTC";
+const FX_RATES_URL = "https://api.coingecko.com/api/v3/exchange_rates";
 const XAU_HISTORY_URL = "https://api.coingecko.com/api/v3/coins/pax-gold/market_chart?vs_currency=usd&days=1";
 const XAG_HISTORY_URL = "https://api.coingecko.com/api/v3/coins/kinesis-silver/market_chart?vs_currency=usd&days=1";
 const BTC_HISTORY_URL = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days=1";
@@ -180,7 +187,7 @@ const TFS = [
   {key:'1h',  min:60,  weight:1.5},
   {key:'4h',  min:240, weight:2.0}
 ];
-const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD'];
+const SYMBOLS = ['XAUUSD','XAGUSD','BTCUSD','EURUSD','GBPUSD','USDJPY'];
 let activeSymbol = 'XAUUSD';
 
 let state = {};
@@ -225,7 +232,8 @@ document.querySelectorAll('.symbol-tab').forEach(tab=>{
     document.querySelectorAll('.symbol-tab').forEach(t=>t.classList.remove('active'));
     tab.classList.add('active');
     activeSymbol = tab.dataset.symbol;
-    document.getElementById('symbolTitle').textContent = activeSymbol.replace('USD','');
+    const titleMap = {XAUUSD:'XAUUSD',XAGUSD:'XAGUSD',BTCUSD:'BTCUSD',EURUSD:'EURUSD',GBPUSD:'GBPUSD',USDJPY:'USDJPY'};
+    document.getElementById('symbolTitle').textContent = titleMap[activeSymbol] || activeSymbol;
     updateUI();
   });
 });
@@ -425,7 +433,7 @@ function updateUI(){
   if (c15.length===0) return;
   const cur = c15[c15.length-1];
 
-  const decimals = sym==='BTCUSD' ? 2 : 2;
+  const decimals = sym==='USDJPY' ? 3 : (sym==='EURUSD' || sym==='GBPUSD') ? 5 : 2;
   document.getElementById('priceVal').textContent = fmt(cur.c, decimals);
   const ref = c15.length>1 ? c15[c15.length-2].c : cur.o;
   const chg = cur.c-ref, chgPct = ref?(chg/ref*100):0;
@@ -546,10 +554,25 @@ async function poll(){
     const d = await r.json();
     if (typeof d.price === 'number'){ ingestSymbol('BTCUSD', d.price, now); okCount++; }
   } catch(e){ errs.push('BTC: '+e.message); }
+  try{
+    const r = await fetch(FX_RATES_URL+'?fresh='+now, {cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const d = await r.json();
+    const rates = d.rates;
+    if (rates && rates.usd && rates.eur && rates.gbp && rates.jpy){
+      const usdPerBtc = rates.usd.value, eurPerBtc = rates.eur.value, gbpPerBtc = rates.gbp.value, jpyPerBtc = rates.jpy.value;
+      const eurusd = usdPerBtc / eurPerBtc;
+      const gbpusd = usdPerBtc / gbpPerBtc;
+      const usdjpy = jpyPerBtc / usdPerBtc;
+      ingestSymbol('EURUSD', eurusd, now); okCount++;
+      ingestSymbol('GBPUSD', gbpusd, now); okCount++;
+      ingestSymbol('USDJPY', usdjpy, now); okCount++;
+    }
+  } catch(e){ errs.push('FX: '+e.message); }
 
   if (okCount>0){
     dot.className='dot'; liveText.textContent='live'; statusEl.className='status';
-    statusEl.textContent = `Last update: ${new Date(now).toLocaleTimeString('en-IN',{hour12:false})} · ${okCount}/3 assets live (gold-api.com, real spot price)${errs.length?' · issues: '+errs.join(', '):''} · next poll in 5s`;
+    statusEl.textContent = `Last update: ${new Date(now).toLocaleTimeString('en-IN',{hour12:false})} · ${okCount}/6 assets live (gold-api.com + CoinGecko cross-rates)${errs.length?' · issues: '+errs.join(', '):''} · next poll in 5s`;
     updateUI();
   } else {
     dot.className='dot off'; liveText.textContent='reconnecting…';

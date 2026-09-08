@@ -98,7 +98,7 @@
 <div class="wrap">
   <header>
     <div>
-      <div class="brand">Live Feed &middot; CoinGecko (PAXG/KAG/BTC)</div>
+      <div class="brand">Live Feed &middot; gold-api.com (XAU/XAG/BTC) + CoinGecko (FX + history)</div>
       <h1><span id="symbolTitle">XAUUSD</span> Multi-Asset Signal Terminal</h1>
     </div>
     <div class="clock">
@@ -145,6 +145,7 @@
   <div class="section-label">15m Entry Detail</div>
   <div class="grid">
     <div class="card"><div class="card-label">EMA 9 / EMA 21</div><div class="card-value neutral" id="emaVal">-- / --</div><div class="card-note" id="emaNote">trend crossover</div></div>
+    <div class="card"><div class="card-label">EMA 200</div><div class="card-value neutral" id="ema200Val">--</div><div class="card-note" id="ema200Note">major trend / breakout-breakdown</div></div>
     <div class="card"><div class="card-label">RSI (14)</div><div class="card-value neutral" id="rsiVal">--</div><div class="card-note" id="rsiNote">momentum</div></div>
     <div class="card"><div class="card-label">Structure</div><div class="card-value neutral" id="structVal">--</div><div class="card-note">BOS = continuation, CHoCH = reversal</div></div>
     <div class="card"><div class="card-label">Order Block</div><div class="card-value neutral" id="obVal">--</div><div class="card-note">last opposite candle before break</div></div>
@@ -165,7 +166,8 @@
   <footer>
     Data: <b>gold-api.com</b> — real XAU/XAG/BTC spot price, free, no key, polled every 5s. History seed (fast startup) via CoinGecko token proxies (PAXG/KAG/BTC) — minor early-candle noise self-corrects as live data accumulates.<br>
     <b>EURUSD/GBPUSD/USDJPY</b> — computed from CoinGecko's BTC cross-rates (no dedicated history endpoint, so these build live only — allow a few hours for full 21-candle EMA on higher timeframes). Forex markets pause on weekends; candles won't move then.<br>
-    Signal = per-timeframe (EMA9/21 + RSI14 + SMC BOS/CHoCH + Order Block/FVG confluence + Volume Pressure proxy), weighted 15m×1, 30m×1, 1h×1.5, 4h×2.<br>
+    Signal = per-timeframe (EMA9/21 + EMA200 breakout/breakdown + RSI14 + SMC BOS/CHoCH + Order Block/FVG confluence + Volume Pressure proxy), weighted 15m×1, 30m×1, 1h×1.5, 4h×2.<br>
+    EMA200 needs 200 closed candles on EACH timeframe — 15m fills fastest (~50h of data), 4h slowest (~33 days). Data now persists locally (survives tab reload/backgrounding) so it keeps accumulating over time instead of resetting.<br>
     Volume Pressure is a PRICE-ACTION PROXY (where each candle closed within its own high-low range) — not real exchange trade volume, since free spot gold/silver/forex feeds don't publish that. Directionally useful, not literal order-flow.<br>
     4h needs longer app runtime to fully populate (history APIs cap at ~24-48h). Alerts fire only for the currently selected pair.<br>
     Educational tool only, <b>not financial advice</b>. Trade at your own risk with proper risk management.
@@ -180,8 +182,11 @@ const FX_RATES_URL = "https://api.coingecko.com/api/v3/exchange_rates";
 const XAU_HISTORY_URL = "https://api.coingecko.com/api/v3/coins/pax-gold/market_chart?vs_currency=usd&days=1";
 const XAG_HISTORY_URL = "https://api.coingecko.com/api/v3/coins/kinesis-silver/market_chart?vs_currency=usd&days=1";
 const BTC_HISTORY_URL = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days=1";
+const XAU_HISTORY_LONG_URL = "https://api.coingecko.com/api/v3/coins/pax-gold/market_chart?vs_currency=usd&days=35";
+const XAG_HISTORY_LONG_URL = "https://api.coingecko.com/api/v3/coins/kinesis-silver/market_chart?vs_currency=usd&days=35";
+const BTC_HISTORY_LONG_URL = "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days=35";
 const POLL_MS = 5000;
-const EMA_FAST = 9, EMA_SLOW = 21, RSI_PERIOD = 14;
+const EMA_FAST = 9, EMA_SLOW = 21, EMA_LONG = 200, RSI_PERIOD = 14;
 
 const TFS = [
   {key:'15m', min:15,  weight:1.0},
@@ -197,6 +202,49 @@ SYMBOLS.forEach(sym=>{
   state[sym] = { tf:{}, high:-Infinity, low:Infinity, lastAlertedKey:null };
   TFS.forEach(tf=> state[sym].tf[tf.key] = []);
 });
+
+// Persist candle data to localStorage so it survives tab reload / phone
+// backgrounding (Android often kills/suspends background tabs, wiping
+// in-memory state — without this, progress resets to zero every time).
+const STORAGE_KEY = 'xauMultiAssetState_v1';
+const MAX_STORE_AGE_MS = 60*60*1000*72; // drop candles older than 72h on load
+
+function saveStateToStorage(){
+  try{
+    const payload = {savedAt: Date.now(), state: {}};
+    SYMBOLS.forEach(sym=>{
+      payload.state[sym] = {
+        high: state[sym].high, low: state[sym].low,
+        tf: {}
+      };
+      TFS.forEach(tf=>{ payload.state[sym].tf[tf.key] = state[sym].tf[tf.key]; });
+    });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  } catch(e){ /* storage full or unavailable — ignore, live data still works */ }
+}
+
+function loadStateFromStorage(){
+  try{
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return false;
+    const payload = JSON.parse(raw);
+    if (!payload || !payload.state) return false;
+    const cutoff = Date.now() - MAX_STORE_AGE_MS;
+    let loadedAny = false;
+    SYMBOLS.forEach(sym=>{
+      const saved = payload.state[sym];
+      if (!saved) return;
+      if (typeof saved.high === 'number') state[sym].high = saved.high;
+      if (typeof saved.low === 'number') state[sym].low = saved.low;
+      TFS.forEach(tf=>{
+        const arr = (saved.tf && saved.tf[tf.key]) || [];
+        state[sym].tf[tf.key] = arr.filter(c => c.t >= cutoff);
+        if (state[sym].tf[tf.key].length) loadedAny = true;
+      });
+    });
+    return loadedAny;
+  } catch(e){ return false; }
+}
 
 let chart;
 let alertsEnabled = false, audioCtx = null;
@@ -259,8 +307,8 @@ function ingestSymbol(symbol, price, t){
 }
 
 function emaSeries(closes){
-  let e9=null,e21=null; const s9=[],s21=[];
-  const k9=2/(EMA_FAST+1), k21=2/(EMA_SLOW+1);
+  let e9=null,e21=null,e200=null; const s9=[],s21=[],s200=[];
+  const k9=2/(EMA_FAST+1), k21=2/(EMA_SLOW+1), k200=2/(EMA_LONG+1);
   for (let i=0;i<closes.length;i++){
     if (i<EMA_FAST-1) e9 = closes.slice(0,i+1).reduce((a,b)=>a+b,0)/(i+1);
     else if (i===EMA_FAST-1) e9 = closes.slice(0,EMA_FAST).reduce((a,b)=>a+b,0)/EMA_FAST;
@@ -268,9 +316,12 @@ function emaSeries(closes){
     if (i<EMA_SLOW-1) e21 = closes.slice(0,i+1).reduce((a,b)=>a+b,0)/(i+1);
     else if (i===EMA_SLOW-1) e21 = closes.slice(0,EMA_SLOW).reduce((a,b)=>a+b,0)/EMA_SLOW;
     else e21 = closes[i]*k21 + e21*(1-k21);
-    s9.push(e9); s21.push(e21);
+    if (i<EMA_LONG-1) e200 = closes.slice(0,i+1).reduce((a,b)=>a+b,0)/(i+1);
+    else if (i===EMA_LONG-1) e200 = closes.slice(0,EMA_LONG).reduce((a,b)=>a+b,0)/EMA_LONG;
+    else e200 = closes[i]*k200 + e200*(1-k200);
+    s9.push(e9); s21.push(e21); s200.push(e200);
   }
-  return {s9,s21};
+  return {s9,s21,s200};
 }
 
 function computeRSI(closes,period=14){
@@ -354,7 +405,7 @@ function analyzeTF(symbol, tfKey){
   const closes = closed.map(c=>c.c);
   const enough = closed.length >= EMA_SLOW;
   let score=0; const reasons=[];
-  let e9=null,e21=null,rsi=null;
+  let e9=null,e21=null,e200=null,e200Status=null,rsi=null;
   const struct = computeStructure(closed);
   const fvg = findFVG(closed);
   const ob = findOrderBlock(closed, struct);
@@ -369,6 +420,21 @@ function analyzeTF(symbol, tfKey){
     else if (e9>e21){ score+=1; reasons.push([`[${tfKey}] EMA9 above EMA21 — uptrend`,'buy']); }
     else { score-=1; reasons.push([`[${tfKey}] EMA9 below EMA21 — downtrend`,'sell']); }
   }
+
+  const enough200 = closed.length >= EMA_LONG;
+  if (enough200){
+    const {s200} = emaSeries(closes);
+    e200 = s200[s200.length-1];
+    const e200p = s200.length>1 ? s200[s200.length-2] : e200;
+    const lastClose = closes[closes.length-1], prevClose = closes.length>1 ? closes[closes.length-2] : lastClose;
+    const breakoutUp = prevClose<=e200p && lastClose>e200;
+    const breakoutDown = prevClose>=e200p && lastClose<e200;
+    if (breakoutUp){ score+=2; e200Status={label:'Breakout above EMA200',cls:'buy'}; reasons.push([`[${tfKey}] Price broke ABOVE EMA200 — major trend flip bullish`,'buy']); }
+    else if (breakoutDown){ score-=2; e200Status={label:'Breakdown below EMA200',cls:'sell'}; reasons.push([`[${tfKey}] Price broke BELOW EMA200 — major trend flip bearish`,'sell']); }
+    else if (lastClose>e200){ score+=1; e200Status={label:'Above EMA200 (bullish zone)',cls:'buy'}; reasons.push([`[${tfKey}] Price above EMA200 — long-term uptrend`,'buy']); }
+    else { score-=1; e200Status={label:'Below EMA200 (bearish zone)',cls:'sell'}; reasons.push([`[${tfKey}] Price below EMA200 — long-term downtrend`,'sell']); }
+  }
+
   rsi = computeRSI(closes, RSI_PERIOD);
   if (rsi!==null){
     if (rsi>70){ score-=1; reasons.push([`[${tfKey}] RSI ${fmt(rsi,1)} — overbought`,'sell']); }
@@ -388,7 +454,7 @@ function analyzeTF(symbol, tfKey){
   if (vol.bias===1){ score += 1; reasons.push([`[${tfKey}] Volume proxy: buyers in control (${vol.buyPct}%)`,'buy']); }
   else if (vol.bias===-1){ score -= 1; reasons.push([`[${tfKey}] Volume proxy: sellers in control (${vol.sellPct}%)`,'sell']); }
 
-  return {tfKey, score, enough, closedCount:closed.length, e9, e21, rsi, struct, fvg, ob, vol, reasons, cur};
+  return {tfKey, score, enough, closedCount:closed.length, e9, e21, e200, e200Status, enough200, rsi, struct, fvg, ob, vol, reasons, cur};
 }
 
 function classify(score, thresholds){
@@ -416,37 +482,33 @@ async function seedHistory(){
   const statusEl=document.getElementById('statusLine');
   const results = {xau:0, xag:0, btc:0};
   const errors = [];
-  try{
-    const res=await fetch(XAU_HISTORY_URL,{cache:'no-store'});
-    if(!res.ok) throw new Error('HTTP '+res.status);
-    const data=await res.json();
-    const pts = data.prices||[];
-    pts.forEach(pt=>{ ingestSymbol('XAUUSD', pt[1], pt[0]); });
-    results.xau = pts.length;
-  } catch(e){ errors.push('XAU: '+e.message); }
-  try{
-    const res=await fetch(XAG_HISTORY_URL,{cache:'no-store'});
-    if(!res.ok) throw new Error('HTTP '+res.status);
-    const data=await res.json();
-    const pts = data.prices||[];
-    pts.forEach(pt=>{ ingestSymbol('XAGUSD', pt[1], pt[0]); });
-    results.xag = pts.length;
-  } catch(e){ errors.push('XAG: '+e.message); }
-  try{
-    const res=await fetch(BTC_HISTORY_URL,{cache:'no-store'});
-    if(!res.ok) throw new Error('HTTP '+res.status);
-    const data=await res.json();
-    const pts = data.prices||[];
-    pts.forEach(pt=>{ ingestSymbol('BTCUSD', pt[1], pt[0]); });
-    results.btc = pts.length;
-  } catch(e){ errors.push('BTC: '+e.message); }
+
+  async function seedOne(symbol, shortUrl, longUrl){
+    let points = [];
+    try{
+      const res=await fetch(longUrl,{cache:'no-store'});
+      if(res.ok){ const data=await res.json(); points = points.concat(data.prices||[]); }
+    } catch(e){ errors.push(symbol+' (long): '+e.message); }
+    try{
+      const res=await fetch(shortUrl,{cache:'no-store'});
+      if(res.ok){ const data=await res.json(); points = points.concat(data.prices||[]); }
+    } catch(e){ errors.push(symbol+' (short): '+e.message); }
+    // merge + sort chronologically so ingestSymbol's bucket-append logic stays valid
+    points.sort((a,b)=>a[0]-b[0]);
+    points.forEach(pt=>{ ingestSymbol(symbol, pt[1], pt[0]); });
+    return points.length;
+  }
+
+  results.xau = await seedOne('XAUUSD', XAU_HISTORY_URL, XAU_HISTORY_LONG_URL);
+  results.xag = await seedOne('XAGUSD', XAG_HISTORY_URL, XAG_HISTORY_LONG_URL);
+  results.btc = await seedOne('BTCUSD', BTC_HISTORY_URL, BTC_HISTORY_LONG_URL);
 
   if (errors.length){
     statusEl.className='status err';
-    statusEl.textContent = `Seed issue — ${errors.join(' · ')}. Live ticks will build data instead (slower). Tap "Retry History Seed" to try again.`;
+    statusEl.textContent = `Seed issue — ${errors.join(' · ')}. Live ticks will build remaining data instead. Tap "Retry History Seed" to try again.`;
   } else {
     statusEl.className='status';
-    statusEl.textContent = `Seeded: XAU(PAXG) ${results.xau} pts, XAG(KAG) ${results.xag} pts, BTC ${results.btc} pts.`;
+    statusEl.textContent = `Seeded: XAU(PAXG) ${results.xau} pts, XAG(KAG) ${results.xag} pts, BTC ${results.btc} pts (35 days deep — enough for 4h EMA200 to fill fast).`;
   }
   updateUI();
 }
@@ -496,6 +558,16 @@ function updateUI(){
     document.getElementById('emaNote').textContent = r15.e9>r15.e21 ? 'uptrend intact' : 'downtrend intact';
   } else {
     document.getElementById('emaVal').textContent = `collecting (${r15.closedCount}/${EMA_SLOW})`;
+  }
+  const ema200El=document.getElementById('ema200Val');
+  if (r15.enough200 && r15.e200Status){
+    ema200El.textContent = `${fmt(r15.e200,decimals)}`;
+    ema200El.className = 'card-value '+r15.e200Status.cls;
+    document.getElementById('ema200Note').textContent = r15.e200Status.label;
+  } else {
+    ema200El.textContent = `collecting (${r15.closedCount}/${EMA_LONG})`;
+    ema200El.className = 'card-value neutral';
+    document.getElementById('ema200Note').textContent = 'needs 200 closed candles — will take a while';
   }
   const rsiEl=document.getElementById('rsiVal');
   if (r15.rsi!==null){
@@ -608,6 +680,7 @@ async function poll(){
     dot.className='dot'; liveText.textContent='live'; statusEl.className='status';
     statusEl.textContent = `Last update: ${new Date(now).toLocaleTimeString('en-IN',{hour12:false})} · ${okCount}/6 assets live (gold-api.com + CoinGecko cross-rates)${errs.length?' · issues: '+errs.join(', '):''} · next poll in 5s`;
     updateUI();
+    saveStateToStorage();
   } else {
     dot.className='dot off'; liveText.textContent='reconnecting…';
     statusEl.className='status err'; statusEl.textContent='Feed error: '+errs.join(' · ')+' — retrying…';
@@ -616,11 +689,19 @@ async function poll(){
 
 async function start(){
   initChart();
-  await seedHistory();
+  const restored = loadStateFromStorage();
+  if (!restored){
+    await seedHistory(); // first-ever run: bootstrap with approximate history so it isn't empty
+  }
   await poll();
   updateUI();
+  if (restored){
+    document.getElementById('statusLine').textContent += ' · resumed from saved local data (no reseed needed)';
+  }
   setInterval(poll, POLL_MS);
   setInterval(updateUI, 1000);
+  window.addEventListener('beforeunload', saveStateToStorage);
+  document.addEventListener('visibilitychange', ()=>{ if (document.hidden) saveStateToStorage(); });
 }
 start();
 
